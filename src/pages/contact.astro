@@ -4,10 +4,9 @@ import { getSettings } from "@/lib/sanity";
 
 const settings = await getSettings();
 // Set PUBLIC_FORM_ENDPOINT to an empty string to fall back to the visitor's email app.
-// Shared forms service (api/forms.ts → Postmark). The hidden `site` field picks this site's settings in api/_sites.ts.
-const endpoint = (import.meta.env.PUBLIC_FORM_ENDPOINT as string | undefined) ?? "/api/forms";
-// Google reCAPTCHA v3 site key (public). The matching secret is RECAPTCHA_SECRET in Vercel, checked by api/forms.ts.
-const recaptchaKey = (import.meta.env.PUBLIC_RECAPTCHA_SITE_KEY as string | undefined) ?? "6LfBZxouAAAAAD0_hBnghwU2YtQe4kdTR_2k8m8Z";
+// WebForms (webforms.to) checks for spam, keeps a copy and emails us. The key is public by design; destinations and
+// spam settings are in its dashboard. Client sites still use our own service, api/forms.ts.
+const endpoint = (import.meta.env.PUBLIC_FORM_ENDPOINT as string | undefined) ?? "https://send.webforms.to/wft_wzigdwm5ksu7cjptd977";
 const instagram = settings.socials.find((s) => /instagram/i.test(s.label));
 const channels = [
   { label: "[ Email ]", value: settings.email, href: `mailto:${settings.email}` },
@@ -74,10 +73,9 @@ const timelines = ["Under 6 weeks", "6–12 weeks", "3–6 months", "Flexible"];
         </div>
       </div>
 
-      <form method="post" action={endpoint || undefined} data-endpoint={endpoint || ""} data-email={settings.email} data-recaptcha={recaptchaKey} class="grid gap-5" novalidate data-contact-form>
-        <!-- Spam trap: people never see or fill this; bots do, and the forms service drops those. -->
+      <form method="post" action={endpoint || undefined} data-endpoint={endpoint || ""} data-email={settings.email} class="grid gap-5" novalidate data-contact-form>
+        <!-- Spam trap: people never see or fill this; bots do, and WebForms drops those. -->
         <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" class="absolute -left-[9999px] size-px opacity-0" />
-        <input type="hidden" name="site" value="loyal-design" />
         <fieldset data-step class="m-0 grid gap-5 border-0 p-0">
           <legend class="sr-only">Contact</legend>
           <label class="field"><span>Full name</span><input name="name" autocomplete="name" placeholder="Alex Morgan" required /></label>
@@ -102,14 +100,6 @@ const timelines = ["Under 6 weeks", "6–12 weeks", "3–6 months", "Flexible"];
           <span class="mono text-paper/55" data-progress></span>
         </div>
         <p class="m-0 text-[0.94rem] text-pink" role="alert" data-error></p>
-        {
-          recaptchaKey && (
-            <p class="mono m-0 text-[0.6rem] leading-relaxed text-paper/55">
-              Protected by reCAPTCHA. Google's <a class="u-link" href="https://policies.google.com/privacy" rel="noopener" target="_blank">Privacy Policy</a> and{" "}
-              <a class="u-link" href="https://policies.google.com/terms" rel="noopener" target="_blank">Terms of Service</a> apply.
-            </p>
-          )
-        }
       </form>
     </div>
   </section>
@@ -164,31 +154,11 @@ const timelines = ["Under 6 weeks", "6–12 weeks", "3–6 months", "Flexible"];
     return missing.length === 0;
   }
 
-  // reCAPTCHA v3: load Google's script the first time someone touches the form, not on page load.
-  const siteKey = form.dataset.recaptcha;
-  let recaptcha: Promise<void> | null = null;
-  const loadRecaptcha = () =>
-    (recaptcha ??= new Promise<void>((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = `https://www.google.com/recaptcha/api.js?render=${siteKey}`;
-      s.async = true;
-      s.onload = () => (window as any).grecaptcha.ready(() => resolve());
-      s.onerror = () => { recaptcha = null; reject(new Error("recaptcha")); };
-      document.head.append(s);
-    }));
-  if (siteKey) form.addEventListener("focusin", () => loadRecaptcha().catch(() => {}), { once: true });
+  const startTime = Date.now(); // WebForms treats a form finished within about two seconds as a bot
 
   async function send() {
     const data = new FormData(form);
     const endpoint = form.dataset.endpoint;
-    if (endpoint && siteKey) {
-      try {
-        await loadRecaptcha();
-        data.set("g-recaptcha-response", await (window as any).grecaptcha.execute(siteKey, { action: "submit" }));
-      } catch {
-        /* the service rejects a missing token; handled below */
-      }
-    }
     if (!endpoint) {
       // No form backend configured: hand the message to the visitor's email app.
       const lines = ["name", "company", "email", "type", "budget", "timeline", "source"].map((k) => `${k[0].toUpperCase() + k.slice(1)}: ${data.get(k) || "-"}`);
@@ -196,6 +166,12 @@ const timelines = ["Under 6 weeks", "6–12 weeks", "3–6 months", "Flexible"];
       location.href = `mailto:${form.dataset.email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent([...lines, "", String(data.get("message"))].join("\n"))}`;
       return true;
     }
+    const company = String(data.get("company") ?? "").trim();
+    const name = String(data.get("name") ?? "").trim();
+    data.set("_start_time", String(startTime));
+    data.set("_page", location.href);
+    data.set("_subject", `New project inquiry: ${company ? `${company}, ` : ""}${name}`);
+    data.set("_replyto", String(data.get("email") ?? "").trim());
     nextBtn.disabled = true;
     nextBtn.textContent = "Sending…";
     try {
